@@ -123,7 +123,7 @@ void NetViewHost(void *base_type_pointer);
 #define NetViewNet(_p_) do{\
     struct static_assert_bad_type{char _1[(sizeof((_p_)[0])>8) ? -1 : 1], _2[sizeof((_p_)[0]+=0.1)];};\
     if(sizeof(long)!=1){\
-        const union{long _; struct{char ltl,pdp;}v;}_e_={1};\
+        const union{long _; struct{char ltl,_,pdp;}v;}_e_={1};\
         if(_e_.v.ltl)\
             switch(sizeof(*(_p_))){\
                 case 2:{char * const _b_=(char*)(_p_); _NetViewSwap(0,1); break;}\
