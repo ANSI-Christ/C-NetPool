@@ -194,53 +194,6 @@ static int _NetErrnoTranslate(const int e){
 #define _NET_LAST_ERROR() (errno=_NetErrnoTranslate(WSAGetLastError()))
 #define _NET_LAST_ERROR_IF(_cond_) if(_cond_) _NET_LAST_ERROR()
 
-static int socketpair_udp(struct addrinfo* addr_info,SOCKET sock[2]){
-    SOCKET client=INVALID_SOCKET, server;
-    struct addrinfo addr, *result = NULL;
-    int opt = 1;
-    if( (server=socket(addr_info->ai_family,addr_info->ai_socktype,addr_info->ai_protocol))==INVALID_SOCKET )
-        goto fail;
-    setsockopt(server,SOL_SOCKET,SO_REUSEADDR,(const char*)&opt,sizeof(opt));
-    if( bind(server,addr_info->ai_addr,addr_info->ai_addrlen)==SOCKET_ERROR
-        || getsockname(server,addr_info->ai_addr,(int*)&addr_info->ai_addrlen)==SOCKET_ERROR
-        || (client=socket(addr_info->ai_family,addr_info->ai_socktype,addr_info->ai_protocol))==INVALID_SOCKET
-    ) goto fail;
-
-    memset(&addr,0,sizeof(addr));
-    addr.ai_family=addr_info->ai_family;
-    addr.ai_socktype=addr_info->ai_socktype;
-    addr.ai_protocol=addr_info->ai_protocol;
-
-    if(getaddrinfo("127.0.0.1", "0", &addr, &result)){
-        WSASetLastError(EFAULT); goto fail;
-    }
-    setsockopt(client,SOL_SOCKET,SO_REUSEADDR,(const char*)&opt,sizeof(opt));
-    if(bind(client,result->ai_addr,result->ai_addrlen)==SOCKET_ERROR
-        || getsockname(client,result->ai_addr,(int*)&result->ai_addrlen)==SOCKET_ERROR
-        || connect(server,result->ai_addr,result->ai_addrlen)==SOCKET_ERROR
-        || connect(client,addr_info->ai_addr,addr_info->ai_addrlen)==SOCKET_ERROR
-    ) goto fail;
-
-    freeaddrinfo(result);
-    sock[0]=client; sock[1]=server;
-    return 0;
-fail:
-    if(client!=INVALID_SOCKET) closesocket(client);
-    if(server!=INVALID_SOCKET) closesocket(server);
-    if(result) freeaddrinfo(result);
-    return -1;
-}
-
-static int socketpair(int family,int type,int protocol,SOCKET sock[2]){
-    const struct addrinfo cfg={.ai_family=AF_INET, .ai_socktype=type, .ai_protocol=protocol};
-    struct addrinfo *info;
-    const int err=getaddrinfo("127.0.0.1","0",&cfg,&info);
-    if(err){WSASetLastError(EFAULT);return -1;}
-    family=socketpair_udp(info,sock);
-    freeaddrinfo(info);
-    return family;
-}
-
 #ifdef POLLIN
 static int poll(struct pollfd * const p,const int c,const int t){
     const int count=WSAPoll(p,c,t);
@@ -260,9 +213,25 @@ static void _NetSocketDestroy(NetSocket * const s){
 }
 
 static int _NetSocketPair(NetSocket s[2]){
-    if(socketpair(AF_INET,SOCK_DGRAM,0,s)){
-        _NET_LAST_ERROR(); return -1;
-    } return 0;
+    NetSocket r,w;
+    struct sockaddr_in a[2];
+    int l[2]={sizeof(*a),sizeof(*a)};
+    unsigned char * const ip=(unsigned char*)&a->sin_addr;
+    if( (r=socket(AF_INET,SOCK_DGRAM,0))==INVALID_SOCKET ) goto _clean1;
+    if( (w=socket(AF_INET,SOCK_DGRAM,0))==INVALID_SOCKET ) goto _clean2;
+    memset(a,0,sizeof(*a)); a->sin_family=AF_INET; a->sin_port=0; ip[0]=127; ip[3]=1; a[1]=*a;
+    if(bind(r,(struct sockaddr*)(a+0),*l)==SOCKET_ERROR || bind(w,(struct sockaddr*)(a+1),*l)==SOCKET_ERROR) goto _clean3;
+    if(getsockname(r,(struct sockaddr*)(a+0),l+0)==SOCKET_ERROR || getsockname(w,(struct sockaddr*)(a+1),l+1)==SOCKET_ERROR) goto _clean3;
+    if(connect(r,(struct sockaddr*)(a+1),l[1])==SOCKET_ERROR || connect(w,(struct sockaddr*)(a+0),l[0])==SOCKET_ERROR) goto _clean3;
+    s[0]=r; s[1]=w;
+    return 0;
+_clean3:
+    closesocket(w);
+_clean2:
+    closesocket(r);
+_clean1:
+    _NET_LAST_ERROR();
+    return -1;
 }
 
 static void _NetSocketUnblock(NetSocket s){
@@ -501,7 +470,7 @@ static NetSocket _NetSocketCreate(const unsigned char p,const unsigned char v){
     NetSocket s=socket((v==6?AF_INET6:AF_INET),(p==NET_TCP?SOCK_STREAM:SOCK_DGRAM),0);
     if(s!=INVALID_SOCKET){
         const int opt1=1;
-        if(setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&opt1,sizeof(opt1))){
+        if(setsockopt(s,SOL_SOCKET,SO_REUSEADDR,(const char*)&opt1,sizeof(opt1))){
             const char opt2=1; setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&opt2,sizeof(opt2));
         }
         _NET_SOCKOPT_NOSIGPIPE(s)
@@ -544,14 +513,14 @@ static int _NetSocketConnect(NetSocket s,const NetAddress * const a){
 static void _NetSocketKeepAlive(NetSocket s){
 #ifdef SO_KEEPALIVE
     int x=1;
-    setsockopt(s,SOL_SOCKET,SO_KEEPALIVE,&x,sizeof(x));
+    setsockopt(s,SOL_SOCKET,SO_KEEPALIVE,(char*)&x,sizeof(x));
     #ifdef IPPROTO_TCP
     x=250*1000;
         #ifdef TCP_KEEPIDLE
-    setsockopt(s,IPPROTO_TCP,TCP_KEEPIDLE,&x,sizeof(x));
+    setsockopt(s,IPPROTO_TCP,TCP_KEEPIDLE,(char*)&x,sizeof(x));
         #endif
         #ifdef TCP_KEEPINTVL
-    setsockopt(s,IPPROTO_TCP,TCP_KEEPINTVL,&x,sizeof(x));
+    setsockopt(s,IPPROTO_TCP,TCP_KEEPINTVL,(char*)&x,sizeof(x));
         #endif
     #endif
 #endif
@@ -853,7 +822,7 @@ int NetPoolDispatch(NetPool * const pool,void **async){
         int count=poll(pool->sock,pool->size,1000);
         if(count==SOCKET_ERROR) return -1;
         if(pool->sock->revents){
-            recv(pool->async[0],async,sizeof(*async),MSG_NOSIGNAL);
+            recv(pool->async[0],(char*)async,sizeof(*async),MSG_NOSIGNAL);
             --count; work=0;
         }
         _NetDispatch(pool,count);
@@ -926,7 +895,7 @@ void NetPoolDestroy(NetPool * const pool){
 }
 
 int NetPoolAsync(NetPool * const pool,const void * const pointer){
-    return send(pool->async[1],&pointer,sizeof(pointer),MSG_NOSIGNAL)==SOCKET_ERROR;
+    return send(pool->async[1],(char*)&pointer,sizeof(pointer),MSG_NOSIGNAL)==SOCKET_ERROR;
 }
 
 NetUnit *NetPoolUnit(NetPool * const pool,const enum NET_PROTOCOL protocol){

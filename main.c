@@ -168,7 +168,7 @@ static void chat_client(NetUnit * const u,const enum NET_EVENT e){
     switch(e){
         case NET_CONNECT:{
             pthread_t t[1];
-            pthread_create(t,0,inputer,u);
+            pthread_create(t,0,(void*(*)(void*))inputer,u);
             break;
         }
         case NET_CANREAD:{
@@ -221,7 +221,6 @@ _mark:
 
     NetPoolDestroy(p);
     puts("\nexit");
-    return 0;
 }
 
 void main(int argc,char **argv){
